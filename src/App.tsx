@@ -489,8 +489,8 @@ async function parseDocumentUpload(file: File) {
 function estimateTokens(text: string) {
   const normalized = text.trim()
   if (!normalized) return 0
-  const cjk = (normalized.match(/[\\u4e00-\\u9fff]/g) || []).length
-  const nonCjk = normalized.replace(/[\\u4e00-\\u9fff]/g, '')
+  const cjk = (normalized.match(/[\u4e00-\u9fff]/g) || []).length
+  const nonCjk = normalized.replace(/[\u4e00-\u9fff]/g, '')
   return Math.max(1, Math.ceil(cjk * 1.05 + nonCjk.length / 3.8))
 }
 

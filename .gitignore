@@ -1,4 +1,4 @@
-﻿# Dependencies
+# Dependencies
 node_modules/
 .pnp/
 .pnp.js
@@ -34,16 +34,31 @@ chat-debug.log
 # Local app/user data
 user-data/
 local-data/
+chat-history/
+chat-histories/
+chats/
+conversations/
+messages/
+memory-data/
+memory-cache/
 uploads/
 backgrounds/
 backups/
 exports/
 chat-backup*.json
 ai-talking-backup*.json
+chat-history*.json
+conversation*.json
+messages*.json
 *.backup.json
 *.bak
 *.tmp
 *.temp
+
+# Local-only credentials
+.envrc
+.secrets/
+secrets/
 
 # Databases
 *.db
