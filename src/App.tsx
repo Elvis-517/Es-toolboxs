@@ -142,6 +142,26 @@ type ThemeSettings = {
   tokenBackgroundOpacity: number
 }
 
+type ContextMode = 'original' | 'kelivo'
+
+type ContextUsage = {
+  contextMode?: ContextMode
+  contextWindow: number
+  outputBudget: number
+  safetyMargin: number
+  targetInputBudget: number
+  hardMaxInputBudget: number
+  managedTokens: number
+  actualInputTokens?: number
+  systemTokens: number
+  toolTokens: number
+  documentTokens: number
+  recentRawTokens: number
+  compressedHistoryTokens: number
+  compressionTriggered: boolean
+  mode: string
+}
+
 type Settings = {
   userName: string
   providerId: string
@@ -149,6 +169,8 @@ type Settings = {
   baseUrl: string
   apiKey: string
   model: string
+  contextMode: ContextMode
+  contextWindowOverrides: Record<string, number>
   defaultDeepThink: boolean
   defaultWebSearch: boolean
   theme: ThemeSettings
@@ -163,10 +185,11 @@ type Backup = {
 }
 
 type StreamEvent = {
-  type: 'content' | 'reasoning' | 'usage' | 'document_usage' | 'sources' | 'done' | 'error'
+  type: 'content' | 'reasoning' | 'usage' | 'context_usage' | 'document_usage' | 'sources' | 'done' | 'error'
   value?: string
   usage?: TokenUsage
   documentUsage?: DocumentUsage
+  contextUsage?: ContextUsage
   sources?: Citation[]
   message?: string
 }
@@ -207,6 +230,8 @@ const defaultSettings: Settings = {
   baseUrl: providers[0].baseUrl,
   apiKey: '',
   model: providers[0].model,
+  contextMode: 'original',
+  contextWindowOverrides: {},
   defaultDeepThink: false,
   defaultWebSearch: false,
   theme: {
@@ -329,6 +354,7 @@ function normalizeSettings(settings?: Partial<Settings>): Settings {
     ...settings,
     theme: { ...defaultSettings.theme, ...settings?.theme },
     mcpServers: settings?.mcpServers || [],
+    contextWindowOverrides: settings?.contextWindowOverrides || {},
   }
 }
 
@@ -494,6 +520,27 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(cjk * 1.05 + nonCjk.length / 3.8))
 }
 
+function contextOverrideKey(settings: Pick<Settings, 'providerId' | 'providerName' | 'baseUrl'>, model: string) {
+  return [settings.providerId || settings.providerName, settings.baseUrl, model].map((value) => String(value || '').trim().toLowerCase()).join('|')
+}
+
+function resolveKelivoContextWindow(settings: Settings) {
+  const override = Number(settings.contextWindowOverrides[contextOverrideKey(settings, settings.model)] || 0)
+  if (override > 0) return override
+  const name = settings.model.toLowerCase()
+  const match = name.match(/(\d+(?:\.\d+)?)\s*(?:k|千)/)
+  if (match) return Math.round(Number(match[1]) * 1024)
+  if (/1\s*(?:m|million)|1048576|1000000|gpt-4\.1|gemini-(?:1\.5|2(?:\.5)?)-(?:pro|flash)|gemini-3/.test(name)) return 1048576
+  if (/claude|anthropic/.test(name)) return 200000
+  if (/gpt-5|o[134]|gpt-4o|gpt-4-turbo|deepseek|qwen|glm|kimi|moonshot|llama|mistral|mixtral/.test(name)) return 128000
+  return 32768
+}
+
+function formatTokens(value: number) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value % 1_000_000 ? 1 : 0)}M`
+  if (value >= 1000) return `${Math.round(value / 1000)}K`
+  return String(Math.max(0, Math.round(value)))
+}
 function IconButton({ label, active, disabled, children, onClick }: {
   label: string
   active?: boolean
@@ -703,6 +750,19 @@ function TokenChart({ conversations }: { conversations: Conversation[] }) {
     </div>
   )
 }
+function ContextUsageRing({ usage, draftTokens, onClick }: { usage: ContextUsage; draftTokens: number; onClick: () => void }) {
+  const used = Math.min(usage.contextWindow, Math.max(0, Math.max(usage.managedTokens, usage.actualInputTokens || 0) + draftTokens))
+  const percent = Math.min(100, Math.round((used / Math.max(1, usage.contextWindow)) * 100))
+  const radius = 15
+  const circumference = 2 * Math.PI * radius
+  return (
+    <button type="button" className="context-usage-ring" onClick={onClick} title={`上下文 ${percent}%`} aria-label={`查看上下文占用 ${percent}%`}>
+      <svg viewBox="0 0 40 40" aria-hidden="true"><circle className="context-ring-track" cx="20" cy="20" r={radius} /><circle className="context-ring-value" cx="20" cy="20" r={radius} strokeDasharray={`${(percent / 100) * circumference} ${circumference}`} /></svg>
+      <span>{percent}%</span>
+    </button>
+  )
+}
+
 function App() {
   const initial = useMemo(() => loadState(), [])
   const [settings, setSettings] = useState<Settings>(initial.settings)
@@ -724,6 +784,8 @@ function App() {
   const [editingDraft, setEditingDraft] = useState('')
   const [searchLogs, setSearchLogs] = useState<SearchDiagnosticLog[]>([])
   const [documentDragActive, setDocumentDragActive] = useState(false)
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
+  const [showContextUsage, setShowContextUsage] = useState(false)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const messagesRef = useRef<HTMLDivElement | null>(null)
   const userMessageRefs = useRef<Map<string, HTMLElement>>(new Map())
@@ -743,6 +805,9 @@ function App() {
   const userNavigatorMessages = useMemo(() => activeConversation?.messages.filter((message) => message.role === 'user') || [], [activeConversation?.messages])
   const visibleSearchLogs = searchLogs.slice(0, 8)
   const conversationDocuments = activeConversation?.documentAttachments || []
+  const draftTokens = useMemo(() => estimateTokens(draft), [draft])
+  const localContextTokens = useMemo(() => estimateTokens((activeConversation?.messages || []).map((message) => message.content || '').join('\n')), [activeConversation?.messages])
+  const kelivoContextUsage = settings.contextMode === 'kelivo' ? (contextUsage || { contextMode: 'kelivo' as const, contextWindow: resolveKelivoContextWindow(settings), outputBudget: 0, safetyMargin: 0, targetInputBudget: 0, hardMaxInputBudget: resolveKelivoContextWindow(settings), managedTokens: localContextTokens, systemTokens: 0, toolTokens: 0, documentTokens: 0, recentRawTokens: localContextTokens, compressedHistoryTokens: 0, compressionTriggered: false, mode: 'local_estimate' }) : null
   const readyConversationDocuments = conversationDocuments.filter((attachment) => attachment.status === 'ready' && attachment.chunks?.length)
   const hasParsingDocuments = conversationDocuments.some((attachment) => attachment.status === 'parsing')
   const setTheme = useCallback((patch: Partial<ThemeSettings>) => {
@@ -1172,7 +1237,8 @@ function App() {
         if (message.id !== assistantId) return message
         if (event.type === 'content') return { ...message, content: `${message.content}${event.value || ''}` }
         if (event.type === 'reasoning') return { ...message, reasoning: `${message.reasoning || ''}${event.value || ''}` }
-        if (event.type === 'usage' && event.usage?.total) return { ...message, tokenUsage: { ...event.usage, source: 'api' } }
+        if (event.type === 'usage' && event.usage?.total) { setContextUsage((current) => current ? { ...current, actualInputTokens: event.usage?.prompt || current.actualInputTokens } : current); return { ...message, tokenUsage: { ...event.usage, source: 'api' } } }
+        if (event.type === 'context_usage' && event.contextUsage) { setContextUsage(event.contextUsage); return message }
         if (event.type === 'document_usage' && event.documentUsage) return { ...message, documentUsage: event.documentUsage }
         if (event.type === 'sources' && event.sources) return { ...message, citations: event.sources }
         if (event.type === 'done') {
@@ -1688,6 +1754,19 @@ function App() {
                 <IconButton label="联网搜索" active={webSearch} disabled={isSending} onClick={() => setWebSearch((value) => !value)}>⌕</IconButton>
                 <IconButton label={'\u4e0a\u4f20\u6587\u6863'} disabled={isSending} onClick={() => documentInputRef.current?.click()}>+</IconButton>
                 <input ref={documentInputRef} type="file" accept=".txt,.md,.markdown,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden onChange={(event) => event.target.files?.length && uploadDocuments(event.target.files)} />
+                {kelivoContextUsage && <div className="context-usage-wrap">
+                  <ContextUsageRing usage={kelivoContextUsage} draftTokens={draftTokens} onClick={() => setShowContextUsage((value) => !value)} />
+                  {showContextUsage && <div className="context-usage-popover">
+                    <strong>Kelivo 上下文</strong>
+                    <div><span>已用</span><b>{formatTokens(Math.min(kelivoContextUsage.contextWindow, Math.max(kelivoContextUsage.managedTokens, kelivoContextUsage.actualInputTokens || 0) + draftTokens))}</b></div>
+                    <div><span>剩余</span><b>{formatTokens(Math.max(0, kelivoContextUsage.contextWindow - Math.max(kelivoContextUsage.managedTokens, kelivoContextUsage.actualInputTokens || 0) - draftTokens))}</b></div>
+                    <div><span>总容量</span><b>{formatTokens(kelivoContextUsage.contextWindow)}</b></div>
+                    <div><span>本次 API 输入</span><b>{kelivoContextUsage.actualInputTokens ? formatTokens(kelivoContextUsage.actualInputTokens) : '等待 Usage'}</b></div>
+                    <div><span>Token 构成</span><b>系统 {formatTokens(kelivoContextUsage.systemTokens)} · 工具 {formatTokens(kelivoContextUsage.toolTokens)} · 文档 {formatTokens(kelivoContextUsage.documentTokens)}</b></div>
+                    <div><span>压缩状态</span><b>{kelivoContextUsage.compressionTriggered ? '已压缩历史' : kelivoContextUsage.mode === 'local_estimate' ? '本地估算' : '完整上下文'}</b></div>
+                    <small>优先显示本次请求的实际上下文诊断；输入中的增量按本地估算。</small>
+                  </div>}
+                </div>}
                 <label className="length-control" title="auto: no fixed target; custom enables continuation guard">
                   <span>{'\u957f\u5ea6'}</span>
                   <select value={activeConversation?.responseLengthMode || 'auto'} disabled={isSending} onChange={(event) => setConversationLength({ responseLengthMode: event.target.value as ResponseLengthMode })}>
@@ -1746,7 +1825,15 @@ function App() {
               <label className="wide"><span>API Key</span><input type="password" value={settings.apiKey} onChange={(event) => setSettings({ ...settings, apiKey: event.target.value })} placeholder="只保存在本地浏览器" /></label>
             </div>
           </section>
-
+          <section className="panel settings-section">
+            <div className="section-title"><h2>上下文管理</h2><p>原有模式完全沿用当前经济预算；Kelivo 模式按模型容量接近上限才压缩。</p></div>
+            <div className="settings-grid">
+              <label><span>上下文模式</span><select value={settings.contextMode} onChange={(event) => { setSettings((current) => ({ ...current, contextMode: event.target.value as ContextMode })); setContextUsage(null); setShowContextUsage(false) }}><option value="original">原有模式（默认）</option><option value="kelivo">Kelivo 模式</option></select></label>
+              {settings.contextMode === 'kelivo' && <label><span>当前供应商 / 模型容量</span><input type="number" min="1024" max="1048576" step="1024" list="context-window-options" value={settings.contextWindowOverrides[contextOverrideKey(settings, settings.model)] || ''} placeholder={`自动识别：${formatTokens(resolveKelivoContextWindow(settings))}`} onChange={(event) => { const value = Math.min(1048576, Math.max(0, Number(event.target.value) || 0)); const key = contextOverrideKey(settings, settings.model); setSettings((current) => { const contextWindowOverrides = { ...current.contextWindowOverrides }; if (value) contextWindowOverrides[key] = value; else delete contextWindowOverrides[key]; return { ...current, contextWindowOverrides } }) }} /></label>}
+              {settings.contextMode === 'kelivo' && <datalist id="context-window-options"><option value="32768">32K</option><option value="65536">64K</option><option value="128000">128K</option><option value="200000">200K</option><option value="1048576">1M</option></datalist>}
+            </div>
+            {settings.contextMode === 'kelivo' && <p className="muted">此手动值只绑定当前供应商与模型：{settings.providerName} / {settings.model || '未选择模型'}。留空则使用本地模型规格识别，不会查询或调用收费接口。</p>}
+          </section>
           <section className="panel settings-section theme-section">
             <div className="section-title"><h2>主题与颜色</h2><p>控制应用的基础颜色、模式和 Hover 状态。</p></div>
             <div className="settings-grid theme-grid">

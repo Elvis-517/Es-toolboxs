@@ -4491,3 +4491,65 @@
   to { transform: rotate(360deg); }
 }
 
+
+.context-usage-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.context-usage-ring {
+  position: relative;
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.context-usage-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.context-usage-ring circle {
+  fill: none;
+  stroke-width: 4;
+}
+
+.context-ring-track { stroke: color-mix(in srgb, var(--line) 82%, transparent); }
+.context-ring-value { stroke: var(--accent); stroke-linecap: round; }
+.context-usage-ring span { position: relative; font-size: 9px; font-weight: 800; }
+.context-usage-ring:hover .context-ring-value { stroke: var(--ink); }
+
+.context-usage-popover {
+  position: absolute;
+  z-index: 40;
+  bottom: calc(100% + 10px);
+  left: 0;
+  width: min(330px, calc(100vw - 48px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-strong) 96%, transparent);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.16);
+  color: var(--ink);
+  text-align: left;
+}
+
+.context-usage-popover strong { display: block; margin-bottom: 8px; }
+.context-usage-popover div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 12px; }
+.context-usage-popover span, .context-usage-popover small { color: var(--muted); }
+.context-usage-popover b { text-align: right; font-weight: 650; }
+.context-usage-popover small { display: block; margin-top: 8px; line-height: 1.45; }
+
+@media (max-width: 640px) {
+  .context-usage-popover { left: auto; right: 0; }
+}
